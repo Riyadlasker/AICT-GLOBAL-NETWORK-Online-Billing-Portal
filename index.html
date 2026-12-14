@@ -98,6 +98,7 @@ dialog button{min-height:42px}
 <nav><span>📍 Ground Floor, House 7, Road 11, Mirpur-1216, Pallabi, DNCC, Dhaka, Bangladesh</span><a href="tel:+8801990020074">📞 +880 1990-020074</a><a href="https://www.facebook.com/profile.php?id=61579021272097" target="_blank" rel="noopener">📘 Facebook পেজ</a></nav>
 <div class="cpanel" id="colpanel"></div>
 <div class="stats" id="sum"></div>
+<details><summary>এই মাসের জমা কোথা থেকে এলো (ভার্সন 6)</summary><div id="src"></div></details>
 <input id="q" placeholder="🔍 নাম, মোবাইল, ঠিকানা বা রিসিপ্ট নাম্বার">
 <div class="chips"><button data-f="all">সবাই</button><button data-f="due">বকেয়া</button><button data-f="paid">এই মাসে দিয়েছে</button><button data-f="Active">অ্যাক্টিভ</button><button data-f="Inactive">ইনঅ্যাক্টিভ</button><button data-f="Cancel">ক্যান্সেল</button><select id="agf"></select><button data-a="new">➕ নতুন কাস্টমার</button></div>
 <div id="msg"></div><div id="rows"></div>
@@ -162,6 +163,11 @@ function ledger(c,M){
 const dueText=l=>l.items.filter(i=>i.left>0).map(i=>i.m+' ('+i.left+')').join(', ');
 
 let filter='all',cur;
+function costs(list,M){
+  let cm=0,dn=0,ip=0;
+  for(const{c,l}of list){const fee=stAt(c,M)=='Active'?feeAt(c,M):0,sh=fee>0?Math.min(l.now/fee,1):0;if(l.now>0)cm+=c.comm||0;dn+=db.donation*sh;ip+=db.isp*sh}
+  return{cm,dn:Math.round(dn),ip:Math.round(ip)};
+}
 function ask(msg,value){
   return new Promise(done=>{
     const d=$('ask'),input=value!==undefined;
@@ -232,10 +238,12 @@ function render0(){
   $('agf').innerHTML='<option value="">সব এজেন্ট</option>'+agents.map(a=>`<option ${a==ag?'selected':''}>${esc(a)}</option>`).join('');
   $('aglist').innerHTML=agents.map((a,i)=>`<p>${esc(a)} (${db.c.filter(c=>c.agent==a).length} জন) <button data-a="agren" data-i="${i}">নাম ঠিক করুন</button> <button class="due" data-a="agdel" data-i="${i}">ডিলিট</button></p>`).join('')||'<p>কোনো এজেন্ট নেই।</p>';
   const xs=db.x.filter(x=>x.month==M),act=db.c.filter(c=>stAt(c,M)=='Active'),other=xs.reduce((a,x)=>a+x.amt,0);
-  const net=list.reduce((a,x)=>a+x.l.now,0)-act.reduce((a,c)=>a+c.comm+db.donation+db.isp,0)-other;
+  const k=costs(list,M),net=list.reduce((a,x)=>a+x.l.now,0)-k.cm-k.dn-k.ip-other;
   $('xlist').innerHTML=xs.map(x=>`<p>${esc(x.name)}: ${x.amt} <button data-a="xdel" data-id="${x.id}">ডিলিট</button></p>`).join('')+`<p class="${net<0?'due':'ok'}">${net<0?'এই মাসে লস':'এই মাসে লাভ'}: ${Math.abs(net)}</p>`;
+  const pm=db.p.filter(p=>!p.void&&p.date.slice(0,7)==M&&cust(p.cid));
+  $('src').innerHTML=pm.map((p,i)=>`<p>${i+1}. ${esc(cust(p.cid).name)}: <b>${p.amt}</b> (${p.rc?'রিসিপ্ট #'+esc(p.rc):'এক্সেল শিট'})</p>`).join('')+`<p><b>মোট: ${pm.reduce((a,p)=>a+p.amt,0)}</b></p>`;
   const sum=k=>list.reduce((a,x)=>a+x.l[k],0);
-  $('sum').innerHTML=`<div>এই মাসে জমা<b class="ok">${sum('now')}</b></div><div>মোট বাকি<b class="due">${sum('due')}</b></div><div>অ্যাক্টিভ<b>${db.c.filter(c=>stAt(c,M)=='Active').length}</b><small>মোট ${db.c.length} জন</small></div>`;
+  $('sum').innerHTML=`<div>এই মাসে জমা<b class="ok">${sum('now')}</b>${(()=>{const r=db.p.filter(p=>!p.void&&p.rc&&p.date.slice(0,7)==M),t=r.reduce((a,p)=>a+p.amt,0);return r.length?`<small>এর মধ্যে অ্যাপের রিসিপ্ট ${r.length} টি: ${t}</small>`:''})()}</div><div>মোট বাকি<b class="due">${sum('due')}</b></div><div>অ্যাক্টিভ<b>${db.c.filter(c=>stAt(c,M)=='Active').length}</b><small>মোট ${db.c.length} জন</small></div>`;
   document.querySelectorAll('[data-f]').forEach(b=>b.className=b.dataset.f==filter?'on':'');
   $('rows').innerHTML=list.filter(({c,l})=>(filter=='all'||(filter=='due'?l.due>0:filter=='paid'?l.now>0:stAt(c,M)==filter))&&(!ag||c.agent==ag)&&
     ([c.name,c.contact,c.address,c.agent].join(' ').toLowerCase().includes(q)||db.p.some(p=>p.cid==c.id&&String(p.rc)==q)))
@@ -332,19 +340,46 @@ $('imp').onchange=async e=>{
   if(h<0){$('msg').textContent='USER ID কলাম পাওয়া যায়নি।';return}
   const head=rows[h].map(x=>String(x).trim()),col=(r,k)=>r[head.indexOf(k)]??'';
   const warn=[],have=new Set(db.c.map(c=>c.name));let added=0;
-  rows.slice(h+1).forEach((r,i)=>{
+  const data=rows.slice(h+1),isRow=r=>head.indexOf('SL')<0||typeof col(r,'SL')=='number',bcKey=head.find(x=>/^bill\s*collection$/i.test(x)),hasBC=!!bcKey;
+  // আগে ভুল করে হিসাবের নিচের লাইনগুলো কাস্টমার হয়ে থাকলে সরিয়ে দিন
+  const junk=new Set(data.filter(r=>!isRow(r)).map(r=>String(col(r,'USER ID')).trim()).filter(Boolean));
+  db.c=db.c.filter(c=>!junk.has(c.name)||db.p.some(p=>p.cid==c.id&&p.rc));
+  const collect=(c,r,i)=>{
+    if(!hasBC)return; // অন্য কোনো ঘর দেখে জমা আন্দাজ করা হবে না
+    const imported=p=>p.cid==c.id&&p.date.slice(0,7)==M&&(p.imp||(!p.rc&&!p.how));
+    db.p=db.p.filter(p=>!imported(p));
+    const receipted=db.p.filter(p=>p.cid==c.id&&!p.void&&p.date.slice(0,7)==M).reduce((a,p)=>a+p.amt,0);
+    const amt=num(col(r,bcKey))-receipted;
+    if(amt>0)db.p.push({id:Date.now()+i+0.5,cid:c.id,date:M+'-01',amt,imp:true,how:num(col(r,'BKASH'))>0?'bKash':num(col(r,'BANK'))>0?'Bank':'Cash',by:String(col(r,'COLLECTOR')).trim()});
+  };
+  const names=new Set(data.filter(isRow).map(r=>String(col(r,'USER ID')).trim()));
+  // শিটই আসল হিসাব: আগের সব কাস্টমার ও জমা বাদ দিয়ে নতুন করে বসানো (আগে ব্যাকআপ নেওয়া হয়)
+  if(hasBC&&(db.c.length||db.p.length)&&await ask('আগের সব হিসাব ও রিসিপ্ট বাদ দিয়ে শুধু এই এক্সেল শিটের হিসাব বসাবেন? (আগে একটা ব্যাকআপ ডাউনলোড হবে)')){
+    $('bk').onclick();db.c=[];db.p=[];have.clear();
+  }
+  data.forEach((r,i)=>{if(!isRow(r))return;
     const name=String(col(r,'USER ID')).trim();if(!name)return;
     const tidy=v=>String(v).replace(/\s*-\s*/,'-').trim().toUpperCase(),cd=col(r,'CONNECTION DATE');
     let phone=String(col(r,'CONTACT')).trim();if(/^1\d{9}$/.test(phone))phone='0'+phone;
     const extra={pkg:tidy(col(r,'ALLOCATE BYTES')),zone:tidy(col(r,'ZONE')),conn:typeof cd=='number'?new Date(Math.round((cd-25569)*864e5)).toISOString().slice(0,10):''};
-    if(have.has(name)){Object.assign(db.c.find(c=>c.name===name)||{},extra,{contact:phone});return}added++;
+    if(have.has(name)){
+      const c=db.c.find(c=>c.name===name);if(!c)return;Object.assign(c,extra,{contact:phone});
+      if(c.start==M){c.opening=num(col(r,'PREVIOUS DUE'));c.fees=[{from:M,fee:num(col(r,'AMOUNT'))},...c.fees.filter(x=>x.from>M)];c.comm=num(col(r,'AGENT COMISSION'))}
+      collect(c,r,i);return}added++;
     const id=Date.now()+i,fee=num(col(r,'AMOUNT')),opening=num(col(r,'PREVIOUS DUE')),tot=num(col(r,'Total Amount')),d=col(r,'DUE');
     db.c.push({id,name,address:col(r,'ADDRESS'),contact:phone,...extra,agent:col(r,'AGENT'),comm:num(col(r,'AGENT COMISSION')),start:M,opening,fees:[{from:M,fee}],st:[{from:M,s:/cancel/i.test(col(r,'STATUS'))?'Cancel':/in ?active/i.test(col(r,'STATUS'))?'Inactive':'Active'}]});
     if(tot!=fee+opening)warn.push(`${name}: শিটে Total ${tot}, হওয়ার কথা ${fee+opening}`);
-    if(d!==''&&num(d)<tot)db.p.push({id:id+0.5,cid:id,date:M+'-01',amt:tot-num(d)});
+    collect(db.c[db.c.length-1],r,i);
   });
-  $('msg').textContent=`নতুন ${added} জন যোগ হয়েছে। আগের হিসাব অপরিবর্তিত আছে।`+(warn.length?'\nএগুলো মিলিয়ে দেখুন:\n'+warn.join('\n'):'');
+  $('msg').textContent=`নতুন ${added} জন যোগ হয়েছে। শিট অনুযায়ী এই মাসের কালেকশন বসানো হয়েছে।`+(warn.length?'\nএগুলো মিলিয়ে দেখুন:\n'+warn.join('\n'):'');
   save();
+  if(!hasBC)$('msg').textContent+='\n⚠️ এই ফাইলে Bill Collection ঘর নেই, তাই কোনো জমা ধরা হয়নি।';
+  if(hasBC){
+    const rs=data.filter(r=>isRow(r)&&String(col(r,'USER ID')).trim()),want=rs.reduce((a,r)=>a+num(col(r,bcKey)),0),
+      wantDue=rs.reduce((a,r)=>a+Math.max(num(col(r,'AMOUNT'))+num(col(r,'PREVIOUS DUE'))-num(col(r,bcKey)),0),0),ls=db.c.map(c=>ledger(c,M)),
+      got=ls.reduce((a,l)=>a+l.now,0),due=ls.reduce((a,l)=>a+l.due,0),extra=db.c.filter(c=>!names.has(c.name)).map(c=>c.name);
+    $('msg').textContent+=`\n${got==want&&due==wantDue?'✅ শিটের সাথে মিলেছে':'⚠️ শিটের সাথে মেলেনি'}: শিটে জমা ${want}, বাকি ${wantDue}। অ্যাপে জমা ${got}, বাকি ${due}।`+(extra.length?`\nশিটে নেই এমন কাস্টমার: ${extra.join(', ')}`:'');
+  }
 };
 
 $('exp').onclick=async()=>{
@@ -374,13 +409,13 @@ $('exp').onclick=async()=>{
   sheet('Summary',['SL','ITEM','VALUE'],[['Total Customer',list.length],['Active',cnt('Active')],['Inactive',cnt('Inactive')],['Cancel',cnt('Cancel')],['Collection This Month',tot(list,'now')],['Total Due',tot(list,'due')],['Advance',tot(list,'adv')]].map((r,i)=>[i+1,...r]));
   sheet('Agent Summary',['SL','AGENT','CUSTOMER','ACTIVE','COLLECTION','DUE'],[...new Set(list.map(x=>x.c.agent||'-'))].sort().map((g,i)=>{const a=list.filter(x=>(x.c.agent||'-')==g);return[i+1,g,a.length,a.filter(x=>stAt(x.c,M)=='Active').length,tot(a,'now'),tot(a,'due')]}),[3,4,5,6]);
   const rows=list.map(({c,l},i)=>{
-    const fee=stAt(c,M)!='Active'?0:feeAt(c,M),total=l.due+l.now-Math.min(l.adv,l.now),don=fee?db.donation:0,isp=fee?db.isp:0,com=fee?c.comm:0;
+    const fee=stAt(c,M)!='Active'?0:feeAt(c,M),total=l.due+l.now-Math.min(l.adv,l.now),don=fee?db.donation:0,isp=stAt(c,M)=='Active'?db.isp:0,com=l.now>0?c.comm||0:0;
     const mine=db.p.filter(p=>p.cid==c.id&&!p.void&&p.date.slice(0,7)==M),by=h=>mine.filter(p=>(p.how||'Cash')==h).reduce((a,p)=>a+p.amt,0),join=k=>[...new Set(mine.map(p=>p[k]).filter(Boolean))].join(', ');
     const n=i+5,bk=by('bKash'),cash=by('Cash'),bank=l.now-bk-cash,f=(formula,result)=>({formula,result});
     return[i+1,c.name,c.address,c.contact,c.conn||'',c.pkg||'',c.zone,c.agent,fee,Math.max(total-fee,0),f(`I${n}+J${n}`,Math.max(total-fee,0)+fee),com,don,isp,f(`K${n}-L${n}-M${n}-N${n}`,Math.max(total-fee,0)+fee-com-don-isp),f(`Q${n}+R${n}+S${n}`,l.now),bk,cash,bank,l.due,join('rc'),join('by'),stAt(c,M)];
   });
-  const col=n=>rows.reduce((a,r)=>a+(r[n]?.result??r[n]??0),0),xs=db.x.filter(x=>x.month==M),other=xs.reduce((a,x)=>a+x.amt,0),net=col(15)-col(11)-col(12)-col(13)-other;
-  sheet('Profit Loss',['SL','ITEM','AMOUNT'],[['Total Bill (with previous due)',col(10)],['Bill Collection',col(15)],['Total Due',col(19)],['Agent Commission',col(11)],['AICT Donation',col(12)],['ISP Payment',col(13)],['Other Expenses',other],['ISP Revenue (if all bills are paid)',col(14)],['PROFIT (from collection)',Math.max(net,0)],['BUSINESS LOSS',Math.max(-net,0)],...xs.map(x=>['Expense: '+x.name,x.amt])].map((r,i)=>[i+1,...r]));
+  const col=n=>rows.reduce((a,r)=>a+(r[n]?.result??r[n]??0),0),xs=db.x.filter(x=>x.month==M),other=xs.reduce((a,x)=>a+x.amt,0),k=costs(list,M),net=col(15)-k.cm-k.dn-k.ip-other;
+  sheet('Profit Loss',['SL','ITEM','AMOUNT'],[['Bill Collection (collected)',col(15)],['Agent Commission (on collected)',k.cm],['AICT Donation (on collected)',k.dn],['ISP Payment (on collected)',k.ip],['Other Expenses',other],['PROFIT (from collection)',Math.max(net,0)],['BUSINESS LOSS',Math.max(-net,0)],['Total Bill (with previous due)',col(10)],['Total Due (not part of profit)',col(19)],['Reference: ISP Payment for all customers',col(13)],...xs.map(x=>['Expense: '+x.name,x.amt])].map((r,i)=>[i+1,...r]));
   sheet('Monthly Bill',['SL','USER ID','ADDRESS','CONTACT','CONNECTION DATE','ALLOCATE BYTES','ZONE','AGENT','AMOUNT','PREVIOUS DUE','Total Amount','AGENT COMISSION','AICT DONATION','ISP PAYMENT','ISP REVENUE','Bill Collection','BKASH','CASH','BANK','DUE','Reciept No.','COLLECTOR','STATUS'],rows,[9,10,11,12,13,14,15,16,17,18,19,20]);
   const mb=wb.getWorksheet('Monthly Bill');
   for(const[range,text]of[['L3:O3','Expenses & Revenue'],['P3:S3','Collection']]){mb.mergeCells(range);const x=mb.getCell(range.split(':')[0]);x.value=text;x.font={bold:true,color:{argb:'FFFFFFFF'}};x.fill=fill('FFC21B85');x.alignment={horizontal:'center'}}
@@ -411,7 +446,7 @@ $('exp').onclick=async()=>{
     const top=[...ag].sort((x,y)=>(y[1].a+y[1].b)-(x[1].a+x[1].b)).slice(0,8);
     const[yy,mm]=M.split('-').map(Number),nd=new Date(yy,mm,0).getDate(),day=Array(nd).fill(0);
     pay.forEach(p=>{if(p.rc)day[+p.date.slice(8,10)-1]+=p.amt});
-    const bars=[['Collection',got,PAL.g],['Agent Com.',-C(11),PAL.r],['Donation',-C(12),PAL.r],['ISP Payment',-C(13),PAL.r],['Other Exp.',-other,PAL.r],[net>=0?'PROFIT':'LOSS',net,net>=0?PAL.g:PAL.r]];
+    const bars=[['Collection',got,PAL.g],['Agent Com.',-k.cm,PAL.r],['Donation',-k.dn,PAL.r],['ISP Payment',-k.ip,PAL.r],['Other Exp.',-other,PAL.r],[net>=0?'PROFIT':'LOSS',net,net>=0?PAL.g:PAL.r]];
     const pics=[
       chDonut('Bill Collection','Collected vs still due ('+M+')',[{n:'Collected',v:got,c:PAL.g,f:v=>short(v)+' Tk'},{n:'Due',v:dueAmt,c:PAL.r,f:v=>short(v)+' Tk'}],[rate+'%','collected']),
       chDonut('Customers','Paid up vs pending ('+M+')',[{n:'Paid up',v:paid,c:PAL.g,f:v=>v+' customers'},{n:'Pending',v:act.length-paid,c:PAL.a,f:v=>v+' customers'}],[String(act.length),'customers']),
@@ -690,7 +725,7 @@ if(lang=='en'){
 ইমেইল=Email
 পাসওয়ার্ড=Password
 নতুন =New:
-জন যোগ হয়েছে। আগের হিসাব অপরিবর্তিত আছে।=added. Existing accounts unchanged.
+জন যোগ হয়েছে। শিট অনুযায়ী এই মাসের কালেকশন বসানো হয়েছে।=added. This month's collection set from the sheet.
 এগুলো মিলিয়ে দেখুন:=Please check these:
 শিটে Total=sheet Total
 হওয়ার কথা=expected
